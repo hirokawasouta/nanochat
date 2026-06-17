@@ -6,6 +6,7 @@ import os
 import re
 import logging
 import urllib.request
+import urllib.error
 import torch
 import torch.distributed as dist
 from filelock import FileLock
@@ -17,6 +18,11 @@ _DTYPE_MAP = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": t
 def _detect_compute_dtype():
     env = os.environ.get("NANOCHAT_DTYPE")
     if env is not None:
+        if env not in _DTYPE_MAP:
+            raise ValueError(
+                f"Invalid NANOCHAT_DTYPE={env!r}. "
+                f"Valid options: {', '.join(_DTYPE_MAP.keys())}"
+            )
         return _DTYPE_MAP[env], f"set via NANOCHAT_DTYPE={env}"
     if torch.cuda.is_available():
         # bf16 requires SM 80+ (Ampere: A100, A10, etc.)
@@ -100,8 +106,11 @@ def download_file_with_lock(url, filename, postprocess_fn=None):
 
         # Download the content as bytes
         print(f"Downloading {url}...")
-        with urllib.request.urlopen(url) as response:
-            content = response.read() # bytes
+        try:
+            with urllib.request.urlopen(url) as response:
+                content = response.read() # bytes
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"Failed to download {url}: {e}") from e
 
         # Write to local file
         with open(file_path, 'wb') as f:
