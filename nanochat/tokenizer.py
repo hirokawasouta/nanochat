@@ -191,9 +191,11 @@ class RustBPETokenizer:
 
     @classmethod
     def from_directory(cls, tokenizer_dir):
+        # SECURITY NOTE: pickle.load can execute arbitrary code. Only load
+        # tokenizer files from trusted sources (i.e. files you trained yourself).
         pickle_path = os.path.join(tokenizer_dir, "tokenizer.pkl")
         with open(pickle_path, "rb") as f:
-            enc = pickle.load(f)
+            enc = pickle.load(f)  # nosec B301
         return cls(enc, "<|bos|>")
 
     @classmethod
@@ -402,5 +404,5 @@ def get_token_bytes(device="cpu"):
     token_bytes_path = os.path.join(tokenizer_dir, "token_bytes.pt")
     assert os.path.exists(token_bytes_path), f"Token bytes not found at {token_bytes_path}? It gets written by tok_train.py"
     with open(token_bytes_path, "rb") as f:
-        token_bytes = torch.load(f, map_location=device)
+        token_bytes = torch.load(f, map_location=device, weights_only=True)
     return token_bytes
