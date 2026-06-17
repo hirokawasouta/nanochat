@@ -276,3 +276,79 @@ def get_peak_flops(device_name: str) -> float:
     # Unknown GPU - return inf so MFU shows as 0% rather than a wrong guess
     logger.warning(f"Peak flops undefined for: {device_name}, MFU will show as 0%")
     return float('inf')
+
+# ---- Training utility helpers ----
+# Shared boilerplate that was duplicated across base_train.py, chat_sft.py, etc.
+
+def get_cuda_helpers(device_type):
+    """Return (synchronize, get_max_memory) callables appropriate for the device type."""
+    if device_type == "cuda":
+        return torch.cuda.synchronize, torch.cuda.max_memory_allocated
+    return (lambda: None), (lambda: 0)
+
+def get_gpu_peak_flops_info(device_type):
+    """Detect GPU and return peak flops with logging. Returns float('inf') for non-CUDA."""
+    if device_type == "cuda":
+        gpu_device_name = torch.cuda.get_device_name(0)
+        gpu_peak_flops = get_peak_flops(gpu_device_name)
+        print0(f"GPU: {gpu_device_name} | Peak FLOPS (BF16): {gpu_peak_flops:.2e}")
+        return gpu_peak_flops
+    return float('inf')
+
+def init_wandb(project, run_name, master_process, user_config):
+    """Initialize wandb or a DummyWandb if logging is disabled."""
+    import wandb as _wandb
+    if run_name == "dummy" or not master_process:
+        return DummyWandb()
+    return _wandb.init(project=project, name=run_name, config=user_config)
+
+def init_grad_scaler():
+    """Create a GradScaler for fp16 training; returns None for bf16/fp32."""
+    scaler = torch.amp.GradScaler() if COMPUTE_DTYPE == torch.float16 else None
+    if scaler is not None:
+        print0("GradScaler enabled for fp16 training")
+    return scaler
+
+def optimizer_step_with_scaler(optimizer, model, scaler):
+    """Execute an optimizer step, handling the optional GradScaler for fp16."""
+    if scaler is not None:
+        scaler.unscale_(optimizer)
+        if is_ddp_initialized():
+            for v in scaler._found_inf_per_device(optimizer).values():
+                dist.all_reduce(v, op=dist.ReduceOp.MAX)
+        scaler.step(optimizer)
+        scaler.update()
+    else:
+        optimizer.step()
+    model.zero_grad(set_to_none=True)
+
+def manage_gc(step, is_first_step):
+    """Shared GC management pattern to avoid ~500ms GC pauses during training."""
+    import gc
+    if is_first_step:
+        gc.collect()
+        gc.freeze()
+        gc.disable()
+    elif step % 5000 == 0:
+        gc.collect()
+
+def compute_grad_accum_steps(device_batch_size, max_seq_len, total_batch_size, ddp_world_size):
+    """Calculate gradient accumulation steps and print batch size info."""
+    tokens_per_fwdbwd = device_batch_size * max_seq_len
+    world_tokens_per_fwdbwd = tokens_per_fwdbwd * ddp_world_size
+    assert total_batch_size % world_tokens_per_fwdbwd == 0
+    grad_accum_steps = total_batch_size // world_tokens_per_fwdbwd
+    print0(f"Tokens / micro-batch / rank: {device_batch_size} x {max_seq_len} = {tokens_per_fwdbwd:,}")
+    print0(f"Tokens / micro-batch: {world_tokens_per_fwdbwd:,}")
+    print0(f"Total batch size {total_batch_size:,} => gradient accumulation steps: {grad_accum_steps}")
+    return grad_accum_steps
+
+def ddp_all_reduce_sum(num_passed, total, ddp, device):
+    """Aggregate integer counts across DDP ranks. Returns (num_passed, total)."""
+    if ddp:
+        num_passed_tensor = torch.tensor([num_passed], dtype=torch.long, device=device)
+        total_tensor = torch.tensor([total], dtype=torch.long, device=device)
+        dist.all_reduce(num_passed_tensor, op=dist.ReduceOp.SUM)
+        dist.all_reduce(total_tensor, op=dist.ReduceOp.SUM)
+        return num_passed_tensor.item(), total_tensor.item()
+    return num_passed, total

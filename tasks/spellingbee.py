@@ -26,9 +26,8 @@ To preview a few example conversations, run:
 python -m tasks.spellingbee
 """
 
-import re
 import random
-from tasks.common import Task
+from tasks.common import Task, extract_answer, evaluate_numerical_answer
 from nanochat.common import download_file_with_lock
 
 # Letters of the alphabet
@@ -37,19 +36,6 @@ LETTERS = "abcdefghijklmnopqrstuvwxyz"
 WORD_LIST_URL = "https://raw.githubusercontent.com/dwyl/english-words/refs/heads/master/words_alpha.txt"
 # A number bigger than 370K to separate train and test random seeds
 TEST_RANDOM_SEED_OFFSET = 10_000_000
-
-# Identical to gsm8k's answer extraction
-ANSWER_RE = re.compile(r"#### (\-?[0-9\.\,]+)")
-def extract_answer(completion):
-    """
-    Extract the numerical answer after #### marker.
-    """
-    match = ANSWER_RE.search(completion)
-    if match:
-        match_str = match.group(1).strip()
-        match_str = match_str.replace(",", "")
-        return match_str
-    return None
 
 # User message templates for data augmentation
 USER_MSG_TEMPLATES = [
@@ -205,29 +191,10 @@ Then count the occurrences of '{letter}':
         return conversation
 
     def evaluate(self, conversation, assistant_response):
-        """
-        Given (conversation, completion), return evaluation outcome (0 = wrong, 1 = correct)
-        Identical to gsm8k's evaluation.
-        """
-        assert isinstance(assistant_response, str), "Assuming simple string response for now"
-        # First extract the ground truth answer from the conversation
-        assistant_message = conversation['messages'][-1]
-        assert assistant_message['role'] == "assistant", "Last message must be from the Assistant"
-        assert isinstance(assistant_message['content'], list), "This is expected to be a list of parts"
-        # The last text part contains the final answer with ####
-        last_text_part = assistant_message['content'][-1]['text']
-        # Extract both the ground truth answer and the predicted answer
-        ref_num = extract_answer(last_text_part)
-        pred_num = extract_answer(assistant_response)
-        # Compare and return the success as int
-        is_correct = int(pred_num == ref_num)
-        return is_correct
+        return evaluate_numerical_answer(conversation, assistant_response)
 
     def reward(self, conversation, assistant_response):
-        """ Use simple 0-1 reward just like gsm8k."""
-        is_correct = self.evaluate(conversation, assistant_response)
-        is_correct_float = float(is_correct)
-        return is_correct_float
+        return float(self.evaluate(conversation, assistant_response))
 
 
 class SimpleSpelling(Task):
