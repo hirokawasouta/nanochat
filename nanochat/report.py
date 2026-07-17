@@ -4,6 +4,7 @@ Utilities for generating training report cards. More messy code than usual, will
 
 import os
 import re
+import logging
 import shutil
 import subprocess
 import socket
@@ -22,7 +23,8 @@ def run_command(cmd):
         if result.returncode == 0:
             return ""
         return None
-    except:
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        logging.getLogger(__name__).debug(f"Command failed: {cmd!r}: {e}")
         return None
 
 def get_git_info():
@@ -237,7 +239,7 @@ def extract_timestamp(content, prefix):
             time_str = line.split(":", 1)[1].strip()
             try:
                 return datetime.datetime.strptime(time_str, "%Y-%m-%d %H:%M:%S")
-            except:
+            except (ValueError, TypeError):
                 pass
     return None
 
