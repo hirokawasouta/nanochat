@@ -16,22 +16,7 @@ Notice that GSM8K uses tool calls inside << >> tags.
 
 import re
 from datasets import load_dataset
-from tasks.common import Task
-
-
-GSM_RE = re.compile(r"#### (\-?[0-9\.\,]+)")
-def extract_answer(completion):
-    """
-    Extract the numerical answer after #### marker.
-    Follows official code for normalization:
-    https://github.com/openai/grade-school-math/blob/3101c7d5072418e28b9008a6636bde82a006892c/grade_school_math/dataset.py#L28
-    """
-    match = GSM_RE.search(completion)
-    if match:
-        match_str = match.group(1).strip()
-        match_str = match_str.replace(",", "")
-        return match_str
-    return None
+from tasks.common import Task, extract_answer, evaluate_numerical_answer
 
 
 class GSM8K(Task):
@@ -94,18 +79,7 @@ class GSM8K(Task):
         TODO: Technically, assistant_response should be a Message (either a string or a list of parts)
               We can handle this later possibly. For now just assume string.
         """
-        assert isinstance(assistant_response, str), "Assuming simple string response for now"
-        # First extract the ground truth answer
-        assistant_message = conversation['messages'][-1]
-        assert assistant_message['role'] == "assistant", "Last message must be from the Assistant"
-        assert isinstance(assistant_message['content'], list), "This is expected to be a list of parts"
-        last_text_part = assistant_message['content'][-1]['text'] # this contains the final answer in GSM8K
-        # Extract both the ground truth answer and the predicted answer
-        ref_num = extract_answer(last_text_part)
-        pred_num = extract_answer(assistant_response)
-        # Compare and return the success as int
-        is_correct = int(pred_num == ref_num)
-        return is_correct
+        return evaluate_numerical_answer(conversation, assistant_response)
 
     def reward(self, conversation, assistant_response):
         """
