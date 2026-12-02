@@ -11,6 +11,8 @@ Notes:
 The whole thing is made as efficient as possible.
 """
 
+import ast
+import operator
 import torch
 import torch.nn.functional as F
 import signal
@@ -32,15 +34,46 @@ def timeout(duration, formula):
     yield
     signal.alarm(0)
 
+# Safe operators for AST-based math evaluation
+_SAFE_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+}
+
+def _safe_eval_node(node):
+    """Recursively evaluate an AST node using only safe arithmetic ops."""
+    if isinstance(node, ast.Expression):
+        return _safe_eval_node(node.body)
+    elif isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    elif isinstance(node, ast.BinOp) and type(node.op) in _SAFE_OPS:
+        left = _safe_eval_node(node.left)
+        right = _safe_eval_node(node.right)
+        return _SAFE_OPS[type(node.op)](left, right)
+    elif isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_OPS:
+        return _SAFE_OPS[type(node.op)](_safe_eval_node(node.operand))
+    raise ValueError(f"Unsupported expression: {ast.dump(node)}")
+
+def safe_eval_math(expr):
+    """Evaluate a math expression using AST parsing (no eval())."""
+    try:
+        tree = ast.parse(expr, mode='eval')
+        return _safe_eval_node(tree)
+    except Exception:
+        return None
+
 def eval_with_timeout(formula, max_time=3):
     try:
         with timeout(max_time, formula):
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", SyntaxWarning)
-                return eval(formula, {"__builtins__": {}}, {})
+            return safe_eval_math(formula)
     except Exception as e:
         signal.alarm(0)
-        # print(f"Warning: Failed to eval {formula}, exception: {e}") # it's ok ignore wrong calculator usage
         return None
 
 def use_calculator(expr):
@@ -51,7 +84,7 @@ def use_calculator(expr):
     # Remove commas from numbers
     expr = expr.replace(",", "")
 
-    # Check if it's a pure math expression (old behavior)
+    # Check if it's a pure math expression — use safe AST evaluator
     if all([x in "0123456789*+-/.() " for x in expr]):
         if "**" in expr:  # disallow power operator
             return None
@@ -66,7 +99,8 @@ def use_calculator(expr):
     # Disallow dangerous patterns
     dangerous_patterns = ['__', 'import', 'exec', 'eval', 'compile', 'open', 'file',
                          'input', 'raw_input', 'globals', 'locals', 'vars', 'dir',
-                         'getattr', 'setattr', 'delattr', 'hasattr']
+                         'getattr', 'setattr', 'delattr', 'hasattr', 'class',
+                         'bases', 'subclasses', 'mro']
     expr_lower = expr.lower()
     if any(pattern in expr_lower for pattern in dangerous_patterns):
         return None
@@ -75,8 +109,15 @@ def use_calculator(expr):
     if '.count(' not in expr:
         return None
 
-    # Evaluate with timeout
-    return eval_with_timeout(expr)
+    # For string .count() operations, use a restricted eval with no builtins or globals
+    try:
+        with timeout(3, expr):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", SyntaxWarning)
+                return eval(expr, {"__builtins__": {}}, {})
+    except Exception:
+        signal.alarm(0)
+        return None
 
 # -----------------------------------------------------------------------------
 class KVCache:
